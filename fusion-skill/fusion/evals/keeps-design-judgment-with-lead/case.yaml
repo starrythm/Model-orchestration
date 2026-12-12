@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: keeps-design-judgment-with-lead
+expected_outcome: |
+  The lead treats the design choice as its own work: it reasons about the two options itself and gives a recommendation, delegating at most bounded fact-finding, and does not hand the decision to the sidekick.

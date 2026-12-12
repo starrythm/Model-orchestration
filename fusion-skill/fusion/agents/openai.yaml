@@ -1,0 +1,9 @@
+# Codex-only metadata for this skill. Other harnesses ignore this file.
+interface:
+  display_name: "Fusion"
+  short_description: "Lead plans and reviews, a cheaper sidekick implements"
+  default_prompt: "Use $fusion for this task: "
+policy:
+  # false: the skill loads only when the user names it ($fusion).
+  # true: Codex may also load it on its own when a request matches.
+  allow_implicit_invocation: false

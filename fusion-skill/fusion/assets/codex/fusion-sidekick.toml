@@ -1,0 +1,8 @@
+# Optional native Codex agent for the fusion sidekick.
+# Rendered by scripts/install.py --harness codex --codex-native-agent.
+# Check on the first handoff that it really runs on this model (adapters/codex.md).
+name = "fusion_sidekick"
+description = "Fusion sidekick: explores, implements and runs tests from the lead's brief, then reports back. Use only when the fusion skill asks for it."
+model = "{{MODEL}}"
+{{EFFORT_LINE}}developer_instructions = """
+{{INSTRUCTIONS}}"""
