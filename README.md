@@ -27,7 +27,78 @@ English: fusion ships one skill per harness. Work out which harness you are runn
 2. **主导验收必须自己跑验收命令。** 副手汇报里说「测试通过」不能代替。
 3. **副手空闲且上下文够长时，不让它的缓存白白失效。** 具体怎么做每个 harness 不同，见下表。
 
-> 状态：0.3.0。Claude Code 上用真实模型跑过一次交接；Codex 上用真实模型跑过交接、缓存保活和缓存失效时间的测量；DeepSeek Harness 的那一份完全没有运行过。省多少钱没有测过。每份 skill 里的 `references/verification.md` 写明了哪些查过文档、哪些实跑过、哪些没有。
+## 逻辑图
+
+### 先判断 harness
+
+```mermaid
+flowchart TD
+    A["开始使用 fusion"] --> B{"当前是哪个 harness？"}
+    B -->|"Claude Code"| C1["用 skills/claude-code/fusion"]
+    B -->|"Codex"| C2["用 skills/codex/fusion"]
+    B -->|"DeepSeek Harness"| C3["用 skills/dsh/fusion"]
+    B -->|"判断不了"| Q["问用户，不猜"]
+    Q --> B
+    C1 --> D{"这份 skill 和当前 harness 对得上吗？"}
+    C2 --> D
+    C3 --> D
+    D -->|"对得上"| E["进入交接循环"]
+    D -->|"对不上"| F["停下，告诉用户该用哪一份"]
+```
+
+### 交接循环
+
+```mermaid
+flowchart TD
+    U["用户给出任务"] --> L1["主导：定目标、约束、验收命令"]
+    L1 --> L2["主导：写交接说明"]
+    L2 --> S1["副手：读代码、写实现、跑测试"]
+    S1 --> S2["副手：按固定格式汇报<br/>不提交、不推送"]
+    S2 --> R1["主导：看汇报和 git diff"]
+    R1 --> R2["主导：亲自跑每条验收命令"]
+    R2 --> J{"通过了吗？"}
+    J -->|"通过"| N{"还有子目标吗？"}
+    N -->|"有"| L2
+    N -->|"没有"| F["主导：提交，向用户汇报"]
+    J -->|"没通过"| T{"按收回阶梯处理"}
+    T -->|"写反馈，交回同一个副手"| S1
+    T -->|"主导收回这一块自己做"| N
+    T -->|"停下来问用户"| U
+```
+
+### 收回阶梯
+
+```mermaid
+flowchart TD
+    A["验收没通过"] --> B{"这个子目标已经返工几轮？"}
+    B -->|"不到 2 轮"| C["写具体反馈，交回同一个副手"]
+    B -->|"已经 2 轮"| D["主导收回这个子目标自己做<br/>其余子目标仍然交接"]
+    C --> E{"整个任务交接了几次？"}
+    D --> E
+    E -->|"不到 6 次"| G["继续"]
+    E -->|"已经 6 次还没收敛"| H["停下来，把情况告诉用户"]
+```
+
+### 缓存保活
+
+```mermaid
+flowchart TD
+    A["副手完成一次交接，进入空闲"] --> B{"之后还会用到这个副手吗？"}
+    B -->|"不会"| X["不保活"]
+    B -->|"会"| C{"副手上下文达到阈值吗？<br/>默认 30000 token"}
+    C -->|"没达到"| X
+    C -->|"达到"| H{"哪个 harness？"}
+    H -->|"Claude Code"| H1["副手缓存设为 1 小时<br/>主导每 3000 秒发一次，最多 2 次"]
+    H -->|"Codex"| H2["后台进程每 1500 秒发一次，最多 3 次"]
+    H -->|"DeepSeek Harness"| X2["不保活：缓存本身能留几小时到几天"]
+    H1 --> P["发送 KEEPALIVE，副手只回 ok"]
+    H2 --> P
+    P --> S{"该停了吗？"}
+    S -->|"主导发来真正的反馈"| E1["停止保活，副手继续干活"]
+    S -->|"任务结束"| E2["停止保活"]
+    S -->|"达到次数上限或保活失败"| E3["停止保活，让缓存失效"]
+    S -->|"都不是"| P
+```
 
 ## 三份 skill 的差别
 
@@ -41,64 +112,10 @@ English: fusion ships one skill per harness. Work out which harness you are runn
 | 防止缓存失效的办法 | 副手定义里写 `experimental.cacheTtl: 1h`，再辅以主导发保活 | 后台进程定时保活 | 不需要 |
 | 保活默认值 | 开；间隔 3000 秒，最多 2 次 | 开；间隔 1500 秒，最多 3 次 | 关 |
 | 谁发保活 | 主导（只在它的回合进行中） | 后台进程（主导回合结束后仍在跑） | 不发 |
-| 这一份的验证程度 | 跑过一次真实交接，用的不是安装后的副手定义 | 真实跑过交接、保活和缓存测量 | 只依据官方文档写成，没有运行过 |
 
 保活只在两个条件同时满足时进行：副手的上下文达到阈值（默认 30000 token），并且副手空闲、之后还会用到。阈值、间隔、次数都可以在安装时改，也可以关掉。
 
 另有一条默认关闭的路：用另一家厂商的命令行工具当副手（各份 skill 里的 `references/cross-cli.md`）。这样做会把交接说明和副手读到的代码发给那家厂商，所以必须在安装时明确打开。
-
-## 安装
-
-需要 git 和 Python 3.9 以上。副手用哪个模型由你决定，安装脚本没有默认值，不填会拒绝执行。
-
-```bash
-git clone https://github.com/starrythm/Model-orchestration.git
-cd Model-orchestration/fusion-skill
-
-# 不写 --harness 时脚本自己判断；判断不了会停下来要求你指定，不会猜
-python3 install.py --project <项目目录> --sidekick-model <副手模型>
-
-# 或者明确指定
-python3 install.py --harness claude-code --project <项目目录> --sidekick-model <副手模型>
-python3 install.py --harness codex --project <项目目录> --sidekick-model <副手模型>
-python3 install.py --harness dsh --project <项目目录> --sidekick-provider <提供方> --sidekick-model <副手模型>
-```
-
-脚本只安装对应的那一份：Claude Code 装到 `.claude/skills/fusion/` 并生成副手定义 `.claude/agents/fusion-sidekick.md`；Codex 装到 `.agents/skills/fusion/`；DeepSeek Harness 装到 `.dsh/skills/fusion/`。同一个项目里同时用 Codex 和 DeepSeek Harness 时两份都要装，DeepSeek Harness 会优先读 `.dsh/skills/` 里自己的那份。
-
-常用选项：
-
-| 选项 | 作用 | 默认 |
-|---|---|---|
-| `--harness` | 给哪个 harness 安装 | 自动判断，判断不了就报错 |
-| `--scope user` | 装到个人目录，而不是项目里 | 装到项目 |
-| `--trigger auto` | 允许模型自己决定加载这个 skill | 手动调用 |
-| `--write-boundary worktree` | 副手在独立的 git worktree 里改 | 直接改工作区 |
-| `--rebriefs <n>` | 同一个子目标返工几轮后主导自己接手 | 2 |
-| `--handoff-limit <n>` | 交接多少次还没收敛就停下来问你 | 6 |
-| `--cross-vendor` | 允许把代码发给另一家厂商的命令行工具当副手 | 不允许 |
-| `--sidekick-cache-ttl 5m` | 仅 Claude Code：副手缓存用 5 分钟而不是 1 小时 | `1h` |
-| `--no-keepalive` | 关闭保活 | 按 harness |
-| `--keepalive-min-tokens`、`--keepalive-interval`、`--keepalive-max-pings` | 保活的阈值、间隔、次数上限 | 按 harness 和副手模型 |
-| `--sidekick-effort <档位>` | 副手的推理强度 | 不设置 |
-| `--dry-run` | 只显示会写哪些内容，不实际写入 | |
-| `--force` | 覆盖已有的安装 | |
-
-你的选择会写进安装后的 `settings.md`，之后可以直接改这个文件。装好后可以检查环境是否就绪（不调用模型，不打印密钥）：
-
-```bash
-python3 <安装位置>/scripts/preflight.py --project <项目目录>
-```
-
-## 使用
-
-- Claude Code：`/fusion <任务>`
-- Codex：`$fusion <任务>`
-- DeepSeek Harness：让 agent 用 fusion skill 做某个任务（文档里只写了模型通过 `skill` 工具加载，没有写用户侧的斜杠命令）
-
-每份 skill 的第一步都是确认当前 harness 和这份 skill 对得上：对不上就停下来告诉你，判断不了就问你。
-
-一次任务的大致流程：主导先把目标、约束和验收命令讲清楚，写成交接说明交给副手；副手干完后按固定格式汇报；主导看汇报和 `git diff`，再亲自把验收命令跑一遍，然后验收、打回给同一个副手返工，或者把这一小块收回来自己做。副手不提交、不推送。结束时主导会告诉你它自己跑了哪些验收命令、交接了几次、哪些部分收回来自己做了、副手实际跑在哪个模型上（或者没能确认）、发了几次保活。
 
 ## 目录结构
 
@@ -121,5 +138,5 @@ skill 本身的文件用英文写，因为它要被不同厂商的模型读。�
 
 ## 更多说明
 
-- [使用说明](fusion-skill/使用说明.md)：三条规则的细节、需要你决定的事项、调查和验证的结果、怎么维护。
+- [使用说明](fusion-skill/使用说明.md)：三条规则的细节、各 harness 的缓存和保活、怎么维护。
 - 各份 skill 的协议：[Claude Code](fusion-skill/skills/claude-code/fusion/SKILL.md)、[Codex](fusion-skill/skills/codex/fusion/SKILL.md)、[DeepSeek Harness](fusion-skill/skills/dsh/fusion/SKILL.md)。
