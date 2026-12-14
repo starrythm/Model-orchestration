@@ -2,7 +2,7 @@
 
 The protocol in `SKILL.md` is the same everywhere. An adapter answers the
 harness-specific questions the protocol leaves open. Each adapter file has the
-same six parts, so a new harness can be added by filling in the same form.
+same seven parts, so a new harness can be added by filling in the same form.
 
 ## The adapter contract
 
@@ -18,6 +18,9 @@ same six parts, so a new harness can be added by filling in the same form.
    would like, and then the pair costs more than working alone.
 6. **Knobs.** Manual versus automatic triggering, how strictly delegation can
    be enforced, where the sidekick may write.
+7. **Keep warm.** Where the sidekick's context size can be read, and how a
+   `KEEPALIVE` ping reaches an idle sidekick: sent by the lead, or by a
+   background process that outlives the lead's turn (`SKILL.md` section 6).
 
 ## Included adapters
 
@@ -34,7 +37,7 @@ a few months as a claim to re-check.
 
 ## Adding a harness
 
-Copy the six headings into a new file. Two questions decide whether the
+Copy the seven headings into a new file. Two questions decide whether the
 harness is a good fit:
 
 - **Can a sub-agent run on a different model than the main agent?** If not,

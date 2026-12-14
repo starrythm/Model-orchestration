@@ -107,6 +107,21 @@ reject follow-ups, so do not use those for the sidekick.
   sign-in. `dispatch.py` records the model as "profile default" for this
   backend, because it cannot see or set it.
 
+## 7. Keep the cache warm
+
+With the native `subagent` tool you send the pings yourself, while your turn
+is running (`SKILL.md` section 6): `send_message` to the same child with the
+message `KEEPALIVE`, once per keepalive interval while an acceptance command
+runs in the background. Read the child's context size from the session's
+sub-agent view if it shows one; otherwise use the rule of thumb in section 6.
+
+With the headless fallback, `dispatch.py` runs the keepalive loop itself, but
+only when it knows the context size, and the headless event stream documents
+no usage figure. So for this backend the loop stays off unless you start it
+with `dispatch.py keepalive --force` after a handoff.
+
+None of this has been run.
+
 ## Verification status
 
 - Skill search paths and frontmatter, the `subagent`, `send_message`,

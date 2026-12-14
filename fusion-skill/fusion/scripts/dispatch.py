@@ -3,15 +3,23 @@
 
 For harnesses whose native sub-agents cannot be pinned to a cheaper model, and
 for cross-vendor pairs. Starts the sidekick with a brief, keeps its session so
-feedback continues the same conversation, and logs every handoff.
+feedback continues the same conversation, logs every handoff, and keeps an
+idle sidekick's prompt cache warm.
 
     dispatch.py start --backend codex --model <model> --mode implement --brief brief.md
     dispatch.py continue --message feedback.md
     dispatch.py status
+    dispatch.py keepalive          # start the keepalive loop by hand
+    dispatch.py stop               # the task is over: end the keepalive loop
 
 The brief or message is read from a file, or from standard input with "-".
 State lives in <repo>/.fusion/ (ignored by git). The sidekick's report is
-printed after a one-line header.
+printed after a few header lines.
+
+Keepalive: after a handoff, when the sidekick's context is at least
+keepalive.min_context_tokens, a detached background process sends the session
+a no-op message every keepalive.interval_seconds until the next handoff, a
+stop, or keepalive.max_pings. See SKILL.md section 6.
 
 Exit codes: 0 sidekick finished; 1 sidekick run failed; 2 usage error;
 3 cross-vendor run not allowed; 4 refused because this process is a sidekick;
@@ -28,6 +36,7 @@ import shlex
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -37,6 +46,7 @@ from _common import (  # noqa: E402
     git_head,
     git_root,
     is_placeholder,
+    keepalive_settings,
     only_harness,
     read_settings,
     sidekick_instructions,
@@ -49,6 +59,13 @@ CLAUDE_TOOLS = {
     "implement": ("Read,Edit,Write,Bash,Grep,Glob", "Agent"),
     "explore": ("Read,Grep,Glob,Bash", "Agent,Edit,Write,NotebookEdit"),
 }
+# The sidekick's standing instructions tell it to answer this with "ok" and nothing else.
+KEEPALIVE_PROMPT = (
+    "KEEPALIVE\n\nThe lead has no feedback for you yet. This message only keeps your session warm. "
+    "Do not use any tools and do not write a report. Reply with exactly: ok\n"
+)
+PING_TIMEOUT = 120  # seconds one keepalive ping may take
+LOCK_STALE = 300  # a lock file older than this was left behind by a dead process
 
 
 class Refused(Exception):
@@ -73,6 +90,14 @@ def state_paths(repo: Path) -> tuple[Path, Path, Path, Path]:
     return base, base / "state.json", base / "handoffs.jsonl", base / "reports"
 
 
+def ensure_state_dir(repo: Path) -> None:
+    base, _, _, reports = state_paths(repo)
+    reports.mkdir(parents=True, exist_ok=True)
+    ignore = base / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("*\n", encoding="utf-8")  # keep .fusion out of git status and diffs
+
+
 def load_state(repo: Path) -> dict:
     _, state_file, _, _ = state_paths(repo)
     if state_file.is_file():
@@ -84,12 +109,53 @@ def load_state(repo: Path) -> dict:
 
 
 def save_state(repo: Path, state: dict) -> None:
-    base, state_file, _, reports = state_paths(repo)
-    reports.mkdir(parents=True, exist_ok=True)
-    ignore = base / ".gitignore"
-    if not ignore.exists():
-        ignore.write_text("*\n", encoding="utf-8")  # keep .fusion out of git status and diffs
+    ensure_state_dir(repo)
+    _, state_file, _, _ = state_paths(repo)
     state_file.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def append_log(repo: Path, record: dict) -> None:
+    _, _, log_file, _ = state_paths(repo)
+    with log_file.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+class Lock:
+    """One writer at a time for a sidekick's session: a handoff and a keepalive ping never overlap."""
+
+    def __init__(self, repo: Path, name: str, wait: float):
+        self.repo, self.wait = repo, wait
+        self.path = repo / STATE_DIR / f"{name}.lock"
+
+    def __enter__(self) -> "Lock":
+        ensure_state_dir(self.repo)
+        deadline = time.monotonic() + self.wait
+        while True:
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, f"{os.getpid()} {now()}".encode())
+                os.close(fd)
+                return self
+            except FileExistsError:
+                try:
+                    age = time.time() - self.path.stat().st_mtime
+                except OSError:
+                    continue
+                if age > LOCK_STALE:
+                    self._remove()
+                    continue
+                if time.monotonic() > deadline:
+                    raise Refused(1, f"{self.path} is held by another fusion process; try again shortly")
+                time.sleep(0.5)
+
+    def __exit__(self, *exc) -> None:
+        self._remove()
+
+    def _remove(self) -> None:
+        try:
+            self.path.unlink()
+        except OSError:
+            pass
 
 
 def check_cross_vendor(backend: str, lead: str | None, settings: dict | None) -> None:
@@ -144,9 +210,22 @@ def build_command(backend: str, sk: dict, workdir: Path, report_file: Path, resu
     raise Refused(2, f"unknown backend {backend}")
 
 
+def _prompt_tokens(usage: object) -> int | None:
+    """Tokens the model read on one request: fresh input plus what came from, or went into, the cache."""
+    if not isinstance(usage, dict):
+        return None
+    total = 0
+    for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
+        value = usage.get(key)
+        if isinstance(value, (int, float)):
+            total += int(value)
+    return total or None
+
+
 def parse_output(backend: str, stdout: str, report_file: Path) -> dict:
-    """Pull the session id, the report text and any cost figure out of a backend's output."""
-    out: dict = {"session_id": None, "report": "", "cost_usd": None, "models_seen": None, "completed": None}
+    """Pull the session id, the report text, the context size and any cost figure out of a backend's output."""
+    out: dict = {"session_id": None, "report": "", "cost_usd": None, "models_seen": None, "completed": None,
+                 "context_tokens": None, "thread_tokens": None}
     if backend == "claude":
         try:
             data = json.loads(stdout.strip().splitlines()[-1]) if stdout.strip() else {}
@@ -160,6 +239,12 @@ def parse_output(backend: str, stdout: str, report_file: Path) -> dict:
         usage = data.get("modelUsage")
         out["models_seen"] = sorted(usage) if isinstance(usage, dict) else None
         out["completed"] = (not data.get("is_error")) if data else None
+        # usage sums every request of the run; the last entry of usage.iterations is the final request,
+        # which is the session's context size. Without iterations the sum is an upper bound.
+        run_usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        iterations = run_usage.get("iterations")
+        last = iterations[-1] if isinstance(iterations, list) and iterations else run_usage
+        out["context_tokens"] = _prompt_tokens(last)
         return out
     for line in stdout.splitlines():
         line = line.strip()
@@ -172,6 +257,12 @@ def parse_output(backend: str, stdout: str, report_file: Path) -> dict:
         kind = event.get("type")
         if backend == "codex" and kind == "thread.started":
             out["session_id"] = event.get("thread_id")
+        elif backend == "codex" and kind == "turn.completed":
+            # input_tokens (cached ones included) is a running total for the whole thread, across resumes.
+            # measure_context() turns it into this turn's share.
+            usage = event.get("usage")
+            if isinstance(usage, dict) and isinstance(usage.get("input_tokens"), (int, float)):
+                out["thread_tokens"] = int(usage["input_tokens"])
         elif backend == "dsh" and kind == "session":
             out["session_id"] = event.get("sessionId")
         elif backend == "dsh" and kind == "final":
@@ -184,13 +275,220 @@ def parse_output(backend: str, stdout: str, report_file: Path) -> dict:
     return out
 
 
-def handoff(args: argparse.Namespace, resume: bool) -> int:
-    if os.environ.get("FUSION_SIDEKICK"):
-        raise Refused(4, "FUSION_SIDEKICK is set: this process is a sidekick and must not start another sidekick")
+def measure_context(sk: dict, parsed: dict) -> int | None:
+    """This turn's context size in tokens, or None when the backend gave nothing to go on.
+
+    Codex reports a running total for the thread, so the turn's share is the difference from the last
+    total. That share sums the turn's requests: exact for a keepalive ping, which is one request, and an
+    overstatement after a turn with several tool calls. Updates the running total kept in sk.
+    """
+    total = parsed.get("thread_tokens")
+    if total is None:
+        return parsed.get("context_tokens")
+    previous = sk.get("thread_tokens") or 0
+    sk["thread_tokens"] = total
+    share = total - previous if total > previous else None
+    parsed["context_tokens"] = share
+    return share
+
+
+def run_backend(cmd: list[str], workdir: Path, prompt: str, timeout: int) -> tuple[int, str, str, bool]:
+    """Run one sidekick turn. Returns (exit code, stdout, stderr, timed out)."""
+    resolved = [which(cmd[0]) or cmd[0]] + cmd[1:]  # a full path, so Windows .cmd shims start too
+    env = dict(os.environ, FUSION_SIDEKICK="1")
+    try:
+        proc = subprocess.run(resolved, cwd=workdir, input=prompt, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=timeout, env=env)
+        return proc.returncode, proc.stdout or "", proc.stderr or "", False
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        return 124, stdout, stderr, True
+
+
+# --- keepalive ---------------------------------------------------------------
+
+
+def keepalive_decision(sk: dict, ka: dict, force: bool) -> tuple[bool, str]:
+    """Whether to keep this idle sidekick warm, and why or why not."""
+    if not sk.get("session_id"):
+        return False, "no session id, so there is nothing to continue"
+    if force:
+        return True, "forced"
+    if not ka["enabled"]:
+        return False, "turned off in settings.md"
+    context = sk.get("context_tokens")
+    if context is None:
+        return False, "the backend did not report the context size (dispatch.py keepalive --force starts it anyway)"
+    if context < ka["min_context_tokens"]:
+        return False, f"context about {context} tokens, under the {ka['min_context_tokens']} threshold"
+    return True, f"context about {context} tokens"
+
+
+def spawn_keepalive(repo: Path, workdir: Path, name: str, ka: dict, force: bool) -> str:
+    """Start the detached keepalive loop for an idle sidekick. Returns the loop's id."""
+    loop_id = uuid.uuid4().hex[:12]
+    with Lock(repo, name, wait=PING_TIMEOUT + 30):
+        state = load_state(repo)
+        sk = state["sidekicks"][name]
+        sk.update(keepalive_id=loop_id, keepalive_pings=0, keepalive_ended=None, closed=False)
+        save_state(repo, state)
+    _, _, _, reports = state_paths(repo)
+    cmd = [sys.executable, str(Path(__file__).resolve()), "keepalive", "--foreground", "--loop-id", loop_id,
+           "--name", name, "--cwd", str(workdir), "--interval", str(ka["interval_seconds"]),
+           "--max-pings", str(ka["max_pings"]), "--min-context-tokens", str(ka["min_context_tokens"])]
+    if force:
+        cmd.append("--force")
+    env = {k: v for k, v in os.environ.items() if k != "FUSION_SIDEKICK"}
+    options: dict = {"stdin": subprocess.DEVNULL, "stderr": subprocess.STDOUT, "cwd": str(workdir), "env": env}
+    if os.name == "nt":
+        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+    else:
+        options["start_new_session"] = True
+    with (reports / f"{name}-keepalive.log").open("a", encoding="utf-8") as log:
+        subprocess.Popen(cmd, stdout=log, **options)
+    return loop_id
+
+
+def keepalive_loop(repo: Path, workdir: Path, name: str, ka: dict, loop_id: str, force: bool) -> str:
+    """Ping the idle sidekick until something ends the idle stretch. Returns the reason it stopped."""
+    _, state_file, _, reports = state_paths(repo)
+    pings = 0
+    reason = f"reached the limit of {ka['max_pings']} pings"
+    while pings < ka["max_pings"]:
+        # Sleep in short steps and peek at the state, so a stop or a new handoff ends this process promptly.
+        wake = time.monotonic() + ka["interval_seconds"]
+        while time.monotonic() < wake:
+            time.sleep(max(0.1, min(5.0, wake - time.monotonic())))
+            try:
+                peek = json.loads(state_file.read_text(encoding="utf-8"))["sidekicks"].get(name)
+            except (OSError, ValueError, KeyError):
+                continue  # mid-write or missing: the locked check below decides
+            if not peek or peek.get("keepalive_id") != loop_id:
+                print(f"{now()} keepalive ended: stopped or replaced by a handoff", flush=True)
+                return "stopped or replaced by a handoff"
+        try:
+            lock = Lock(repo, name, wait=30).__enter__()
+        except Refused:
+            reason = "the sidekick's lock was busy"
+            break
+        try:
+            state = load_state(repo)
+            sk = state["sidekicks"].get(name)
+            if not sk or sk.get("keepalive_id") != loop_id:
+                return "replaced by a newer handoff or keepalive loop"  # not ours to record any more
+            if sk.get("busy") or sk.get("closed"):
+                reason = "the sidekick is working" if sk.get("busy") else "the lead stopped it"
+                break
+            backend = sk["backend"]
+            ping_file = reports / f"{name}-keepalive.md"
+            # Same mode, model and flags as the last handoff: a different tool list or sandbox would change
+            # the start of the prompt, and the ping would then miss the cache it is meant to refresh.
+            cmd, _ = build_command(backend, sk, workdir, ping_file, resume=True)
+            started = time.monotonic()
+            code, stdout, stderr, timed_out = run_backend(cmd, workdir, KEEPALIVE_PROMPT, PING_TIMEOUT)
+            duration = round(time.monotonic() - started)
+            parsed = parse_output(backend, stdout, ping_file)
+            ok = code == 0 and parsed["completed"] is not False
+            (reports / f"{name}-keepalive.stdout.log").write_text(stdout, encoding="utf-8")  # last ping only
+            pings += 1
+            sk["keepalive_pings"] = pings
+            sk["last_ping_at"] = now()
+            if ok:
+                sk["session_id"] = parsed["session_id"] or sk["session_id"]
+                if measure_context(sk, parsed):
+                    sk["context_tokens"] = parsed["context_tokens"]
+            save_state(repo, state)
+            append_log(repo, {"at": sk["last_ping_at"], "sidekick": name, "kind": "keepalive", "ping": pings,
+                              "backend": backend, "model": sk.get("model") or "profile default", "exit_code": code,
+                              "ok": ok, "timed_out": timed_out, "duration_s": duration,
+                              "context_tokens": parsed["context_tokens"], "cost_usd": parsed["cost_usd"]})
+            print(f"{sk['last_ping_at']} ping {pings} exit={code} ok={str(ok).lower()} "
+                  f"context={parsed['context_tokens']} duration={duration}s", flush=True)
+            if not ok:
+                tail = " | ".join(stderr.strip().splitlines()[-3:])
+                reason = f"a ping failed (exit {code}){': ' + tail if tail else ''}"
+                break
+            if not force and parsed["context_tokens"] and parsed["context_tokens"] < ka["min_context_tokens"]:
+                reason = f"measured context {parsed['context_tokens']} tokens, under the threshold"
+                break
+        finally:
+            lock.__exit__()
+    with Lock(repo, name, wait=30):
+        state = load_state(repo)
+        sk = state["sidekicks"].get(name)
+        if sk and sk.get("keepalive_id") == loop_id:
+            sk["keepalive_id"] = None
+            sk["keepalive_ended"] = reason
+            save_state(repo, state)
+    print(f"{now()} keepalive ended: {reason}", flush=True)
+    return reason
+
+
+def locate(args: argparse.Namespace) -> tuple[Path, Path]:
     workdir = Path(args.cwd).resolve()  # where the sidekick runs; a worktree or sub-folder is fine
     repo = git_root(workdir)  # state and reports live at the top of that working tree
     if repo is None:
         raise Refused(2, f"{workdir} is not inside a git repository; the lead reviews the sidekick's work with git diff")
+    return workdir, repo
+
+
+def keepalive_command(args: argparse.Namespace) -> int:
+    workdir, repo = locate(args)
+    ka = keepalive_settings(read_settings())
+    for key, value in (("interval_seconds", args.interval), ("max_pings", args.max_pings),
+                       ("min_context_tokens", args.min_context_tokens)):
+        if value is not None:
+            ka[key] = value
+    name = args.name
+    sk = load_state(repo)["sidekicks"].get(name)
+    if not sk:
+        raise Refused(2, f'no sidekick named "{name}" in {repo}; run start first')
+    if args.loop_id:  # the detached loop itself
+        keepalive_loop(repo, workdir, name, ka, args.loop_id, args.force)
+        return 0
+    if sk.get("busy"):
+        raise Refused(2, f'sidekick "{name}" is working; keepalive is for an idle sidekick')
+    wanted, why = keepalive_decision(sk, ka, args.force)
+    if not wanted:
+        print(f"[fusion] keepalive not started: {why}")
+        return 0
+    if args.foreground:
+        loop_id = uuid.uuid4().hex[:12]
+        with Lock(repo, name, wait=PING_TIMEOUT + 30):
+            state = load_state(repo)
+            state["sidekicks"][name].update(keepalive_id=loop_id, keepalive_pings=0, keepalive_ended=None, closed=False)
+            save_state(repo, state)
+        keepalive_loop(repo, workdir, name, ka, loop_id, args.force)
+        return 0
+    spawn_keepalive(repo, workdir, name, ka, args.force)
+    print(f"[fusion] keepalive started ({why}): one ping every {ka['interval_seconds']}s, at most {ka['max_pings']}")
+    return 0
+
+
+def stop_command(args: argparse.Namespace) -> int:
+    _, repo = locate(args)
+    with Lock(repo, args.name, wait=PING_TIMEOUT + 30):
+        state = load_state(repo)
+        sk = state["sidekicks"].get(args.name)
+        if not sk:
+            raise Refused(2, f'no sidekick named "{args.name}" in {repo}')
+        was_running = bool(sk.get("keepalive_id"))
+        sk.update(keepalive_id=None, closed=True)
+        if was_running:
+            sk["keepalive_ended"] = "the lead stopped it"
+        save_state(repo, state)
+    print(f'[fusion] sidekick "{args.name}" closed; keepalive ' + ("stopped" if was_running else "was not running"))
+    return 0
+
+
+# --- handoffs ----------------------------------------------------------------
+
+
+def handoff(args: argparse.Namespace, resume: bool) -> int:
+    if os.environ.get("FUSION_SIDEKICK"):
+        raise Refused(4, "FUSION_SIDEKICK is set: this process is a sidekick and must not start another sidekick")
+    workdir, repo = locate(args)
 
     settings = read_settings()
     state = load_state(repo)
@@ -220,7 +518,7 @@ def handoff(args: argparse.Namespace, resume: bool) -> int:
               "session_id": None, "handoffs": 0, "started_at": now(), "budget_usd": args.budget_usd}
         prompt = read_text_arg(args.brief)
 
-    _, _, log_file, reports = state_paths(repo)
+    _, _, _, reports = state_paths(repo)
     number = sk["handoffs"] + 1
     report_file = reports / f"{name}-{number:03d}.md"
     cmd, instructions_in_prompt = build_command(backend, sk, workdir, report_file, resume)
@@ -237,19 +535,24 @@ def handoff(args: argparse.Namespace, resume: bool) -> int:
     if not which(cmd[0]):
         raise Refused(5, f"the {cmd[0]} CLI is not installed or not on PATH")
 
-    save_state(repo, state)  # creates .fusion/ and its .gitignore before the run
+    # Take the session: wait out a keepalive ping in flight, then mark the sidekick busy so the loop ends.
+    with Lock(repo, name, wait=PING_TIMEOUT + 30):
+        state = load_state(repo)
+        if resume:
+            fresh = state["sidekicks"].get(name) or sk
+            fresh["mode"] = sk["mode"]
+            sk = fresh  # a ping may have moved the session id since we first looked
+            cmd, _ = build_command(backend, sk, workdir, report_file, resume)
+        pings_before = sk.get("keepalive_pings") or 0
+        sk.update(busy=True, keepalive_id=None, closed=False)
+        if not resume:
+            sk["thread_tokens"] = None  # a new session starts its running total from zero
+        state["sidekicks"][name] = sk
+        save_state(repo, state)
+
     head_before = git_head(repo)
-    env = dict(os.environ, FUSION_SIDEKICK="1")
     started = time.monotonic()
-    timed_out = False
-    try:
-        proc = subprocess.run(cmd, cwd=workdir, input=prompt, capture_output=True, text=True,
-                              timeout=args.timeout, env=env)
-        code, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
-    except subprocess.TimeoutExpired as exc:
-        timed_out, code = True, 124
-        stdout = exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        stderr = exc.stderr.decode() if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+    code, stdout, stderr, timed_out = run_backend(cmd, workdir, prompt, args.timeout)
     duration = round(time.monotonic() - started)
 
     parsed = parse_output(backend, stdout, report_file)
@@ -261,19 +564,22 @@ def handoff(args: argparse.Namespace, resume: bool) -> int:
 
     head_after = git_head(repo)
     ok = code == 0 and parsed["completed"] is not False and bool(parsed["report"].strip())
-    sk["handoffs"] = number
-    sk["session_id"] = parsed["session_id"] or sk.get("session_id")
-    sk["last_at"] = now()
-    state["sidekicks"][name] = sk
-    save_state(repo, state)
+    with Lock(repo, name, wait=30):
+        state = load_state(repo)
+        sk.update(handoffs=number, session_id=parsed["session_id"] or sk.get("session_id"), last_at=now(),
+                  busy=False, keepalive_pings=0, keepalive_ended=None)
+        if measure_context(sk, parsed):
+            sk["context_tokens"] = parsed["context_tokens"]
+        state["sidekicks"][name] = sk
+        save_state(repo, state)
 
     record = {"at": sk["last_at"], "sidekick": name, "handoff": number, "kind": "continue" if resume else "start",
               "backend": backend, "model": sk.get("model") or "profile default", "effort": sk.get("effort"),
               "mode": sk["mode"], "exit_code": code, "ok": ok, "timed_out": timed_out, "duration_s": duration,
               "head_changed": head_before != head_after, "cost_usd": parsed["cost_usd"],
-              "models_seen": parsed["models_seen"], "session_id": sk["session_id"]}
-    with log_file.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+              "models_seen": parsed["models_seen"], "session_id": sk["session_id"],
+              "context_tokens": parsed["context_tokens"], "keepalive_pings_before": pings_before}
+    append_log(repo, record)
 
     header = (f"[fusion] sidekick={name} backend={backend} model={record['model']} handoff={number} "
               f"exit={code} ok={str(ok).lower()} duration={duration}s head_changed={str(record['head_changed']).lower()}")
@@ -282,6 +588,24 @@ def handoff(args: argparse.Namespace, resume: bool) -> int:
     if parsed["cost_usd"] is not None:
         header += f" cost_usd={parsed['cost_usd']}"
     print(header)
+
+    ka = keepalive_settings(settings)
+    if args.no_keepalive:
+        print("[fusion] keepalive: off for this handoff (--no-keepalive)")
+    elif not ok:
+        print("[fusion] keepalive: not started, the handoff did not finish cleanly")
+    else:
+        wanted, why = keepalive_decision(sk, ka, force=False)
+        if wanted:
+            try:
+                spawn_keepalive(repo, workdir, name, ka, force=False)
+                print(f"[fusion] keepalive: on ({why}); one ping every {ka['interval_seconds']}s while idle, "
+                      f"at most {ka['max_pings']}. Run dispatch.py stop when the task is over.")
+            except (OSError, Refused) as exc:
+                print(f"[fusion] keepalive: could not start the background loop: {exc}")
+        else:
+            print(f"[fusion] keepalive: off ({why})")
+
     if record["head_changed"]:
         print("[fusion] warning: HEAD moved during the run. The sidekick was told not to commit; check git log.")
     if not sk["session_id"]:
@@ -310,12 +634,16 @@ def status(args: argparse.Namespace) -> int:
                 records.append(json.loads(line))
             except json.JSONDecodeError:
                 continue
+    handoffs = [r for r in records if r.get("kind") != "keepalive"]
+    pings = [r for r in records if r.get("kind") == "keepalive"]
     costs = [r["cost_usd"] for r in records if isinstance(r.get("cost_usd"), (int, float))]
     print(json.dumps({
         "repo": str(repo),
         "sidekicks": state.get("sidekicks", {}),
-        "handoffs": len(records),
-        "failed_handoffs": sum(1 for r in records if not r.get("ok")),
+        "handoffs": len(handoffs),
+        "failed_handoffs": sum(1 for r in handoffs if not r.get("ok")),
+        "keepalive_pings": len(pings),
+        "failed_keepalive_pings": sum(1 for r in pings if not r.get("ok")),
         "total_duration_s": sum(r.get("duration_s") or 0 for r in records),
         "reported_cost_usd": round(sum(costs), 4) if costs else None,
         "log": records[-10:],
@@ -336,6 +664,8 @@ def main() -> int:
                        help="explore: read-only where the CLI can enforce it. implement: may edit and run commands")
         p.add_argument("--timeout", type=int, default=1800, help="seconds to wait for the sidekick (default 1800)")
         p.add_argument("--dry-run", action="store_true", help="print the command and run nothing")
+        p.add_argument("--no-keepalive", action="store_true",
+                       help="do not keep the sidekick's cache warm after this handoff (use it for the last one)")
 
     p_start = sub.add_parser("start", help="start a sidekick with a brief")
     common(p_start)
@@ -353,8 +683,20 @@ def main() -> int:
     runnable(p_cont)
     p_cont.add_argument("--message", required=True, help='file holding the feedback, or "-" for standard input')
 
-    p_status = sub.add_parser("status", help="show sidekicks and the handoff log")
+    p_status = sub.add_parser("status", help="show sidekicks, the handoff log and keepalive pings")
     common(p_status)
+
+    p_keep = sub.add_parser("keepalive", help="keep an idle sidekick's prompt cache warm (normally started for you)")
+    common(p_keep)
+    p_keep.add_argument("--force", action="store_true", help="ping even when the context is small or its size is unknown")
+    p_keep.add_argument("--foreground", action="store_true", help="run the loop in this process instead of detaching")
+    p_keep.add_argument("--interval", type=int, help="seconds between pings (default: settings.md, else 240)")
+    p_keep.add_argument("--max-pings", type=int, help="pings before giving up (default: settings.md, else 10)")
+    p_keep.add_argument("--min-context-tokens", type=int, help="context size that makes keepalive worthwhile")
+    p_keep.add_argument("--loop-id", help=argparse.SUPPRESS)
+
+    p_stop = sub.add_parser("stop", help="the task is over: end the keepalive loop for this sidekick")
+    common(p_stop)
 
     args = parser.parse_args()
     try:
@@ -362,6 +704,10 @@ def main() -> int:
             return handoff(args, resume=False)
         if args.command == "continue":
             return handoff(args, resume=True)
+        if args.command == "keepalive":
+            return keepalive_command(args)
+        if args.command == "stop":
+            return stop_command(args)
         return status(args)
     except Refused as exc:
         print(f"[fusion] {exc}", file=sys.stderr)

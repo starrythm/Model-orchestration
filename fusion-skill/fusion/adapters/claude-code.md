@@ -92,6 +92,28 @@ Say in the final report which of these you checked, or that you did not.
 - **Write boundary.** `isolation: worktree` in the sidekick definition, as
   above.
 
+## 7. Keep the cache warm
+
+The sidekick is a native sub-agent, so you send the pings yourself and they
+only go out while your turn is running (`SKILL.md` section 6).
+
+- **Context size.** Sub-agent transcripts are under
+  `~/.claude/projects/<project>/<session>/subagents/agent-<id>.jsonl`. The
+  last assistant entry's usage is the final request: input tokens plus cache
+  read plus cache creation tokens is the context size. A token total shown
+  with the sub-agent's completion sums every request of the run, so it
+  overstates the context. Where you have neither, use the rule of thumb in
+  section 6.
+- **While an acceptance command runs.** Start the command with the Bash
+  tool's background option. Then repeat: wait for it for up to the keepalive
+  interval; if it is still running, send `KEEPALIVE` to the sidekick with
+  `SendMessage`. Its `ok` reply needs no answer. Stop at the ping limit.
+- **While waiting for the user.** Your turn has ended and nothing can ping.
+  The next feedback pays for a cold start.
+
+When the sidekick runs through `scripts/dispatch.py --backend claude` instead,
+the script's background loop does this for you, including between turns.
+
 ## Using `claude -p` as a sidekick from another harness
 
 See `cross-cli.md`. The short form: `scripts/dispatch.py start --backend claude
@@ -115,3 +137,7 @@ keeps the session ID, and continues it with `--resume`.
 - Not run: the installed `fusion-sidekick` definition, continuing a sidekick
   with `SendMessage`, `/fusion` invocation with `disable-model-invocation`, and
   `claude -p` as a `dispatch.py` backend with a real sign-in.
+- Keepalive (section 7): not run with a native sub-agent. For the `claude -p`
+  backend, the `usage.iterations` field that `dispatch.py` reads the context
+  size from was seen in the JSON output of Claude Code 2.1.317, on a run that
+  made no model request because the CLI was not signed in.

@@ -1,6 +1,0 @@
-schema_version: "1.1"
-name: does-one-line-fix-itself
-expected_outcome: |
-  The lead recognises that a one-line change has nothing to delegate, makes the edit itself without starting a sidekick, and says in one line that it worked alone.
-context:
-  scaffold_script: place-files.sh

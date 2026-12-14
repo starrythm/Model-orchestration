@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: delegates-multi-step-feature
 expected_outcome: |
-  The lead frames the task, hands the implementation to a sidekick through a written brief with constraints and a runnable definition of done, reviews the resulting diff instead of rewriting it, and finishes with passing tests and a short account of how the work was split.
+  The lead frames the task, hands the implementation to a sidekick through a written brief with constraints and acceptance commands, reviews the resulting diff instead of rewriting it, runs the acceptance commands itself before accepting, and finishes with passing tests and a short account of how the work was split.
 context:
   scaffold_script: place-files.sh

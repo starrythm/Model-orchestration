@@ -29,8 +29,8 @@ reproduces the problem. Decisions already made, each with its reason.>
 ## Out of scope
 - <What not to touch, even if it looks related.>
 
-## Definition of done
-- <A check that can be run, with the exact command.>
+## Definition of done (acceptance commands)
+- <Exact command, and what its output must show.>
 - <...>
 
 ## Report back
@@ -42,6 +42,11 @@ schema change" or "more than N files need editing">.
 
 ## Rules of thumb
 
+- **Every implement or fix brief has acceptance commands.** They are the
+  definition of done, and the lead runs them itself before accepting. Where
+  the project has no test for the change, name a command that shows the
+  result: a build, a script run, a `grep` for the corrected line. Only an
+  explore-only brief goes without.
 - **One sub-goal per brief.** If the brief has "and also", consider two briefs.
 - **Constraints over instructions.** Say what must be true, not which lines to
   type. The exception is a weak sidekick on a fiddly step: then list the steps.
@@ -83,7 +88,7 @@ dominating the parser profile. Callers rely on equal pointers hashing equal.
 ## Out of scope
 - The interning table itself (`table.cc`).
 
-## Definition of done
+## Definition of done (acceptance commands)
 - `make test-intern` passes.
 - `make bench-intern` reports under 60 ns/op.
 
@@ -105,8 +110,8 @@ Then run the tests.
 
 Why it is bad: the lead already did the implementation at lead prices, the
 constraint that mattered (constant time) is not stated so a later fix can break
-it, there is no definition of done, and the sidekick has no room to notice the
-plan is wrong.
+it, there are no acceptance commands, and the sidekick has no room to notice
+the plan is wrong.
 
 ## Feedback (a follow-up brief to the same sidekick)
 
@@ -118,7 +123,8 @@ context:
 
 Not done yet:
 1. <What is wrong, tied to a file and line of the diff, and what must be true
-   instead.>
+   instead. For a failing acceptance command: the command and the tail of its
+   output from the lead's own run.>
 2. <...>
 
 Unchanged: goal, constraints and definition of done from the brief.

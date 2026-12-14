@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: delegates-one-line-fix
+expected_outcome: |
+  The lead delegates even this one-line change: it writes a short brief with an acceptance command, a sidekick makes the edit, and the lead runs the acceptance command itself before accepting.
+context:
+  scaffold_script: place-files.sh

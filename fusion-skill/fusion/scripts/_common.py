@@ -17,13 +17,21 @@ HARNESSES = ("claude-code", "codex", "dsh")
 HARNESS_CLI = {"claude-code": "claude", "codex": "codex", "dsh": "dsh"}
 CLI_HARNESS = {v: k for k, v in HARNESS_CLI.items()}
 
+# Keepalive: while a sidekick with a large context sits idle, ping it so its prompt cache does not expire.
+DEFAULT_KEEPALIVE = {
+    "enabled": True,
+    "min_context_tokens": 30000,  # below this a cold start is cheap; do not bother
+    "interval_seconds": 240,  # caches typically expire after 300 s without a request
+    "max_pings": 10,  # per idle stretch; past this the pings cost about as much as one cold start
+}
+
 DEFAULT_SETTINGS = {
-    "goal": "cost",
     "trigger": "manual",
     "rebriefs_before_takeover": 2,
     "handoff_limit": 6,
     "write_boundary": "workspace",
     "cross_vendor": False,
+    "keepalive": dict(DEFAULT_KEEPALIVE),
     "sidekicks": {},
 }
 
@@ -45,6 +53,15 @@ def read_settings(skill_dir: Path = SKILL_DIR) -> dict | None:
     except json.JSONDecodeError:
         return None
     return data if isinstance(data, dict) else None
+
+
+def keepalive_settings(settings: dict | None) -> dict:
+    """The keepalive settings, with defaults filled in for anything settings.md leaves out."""
+    merged = dict(DEFAULT_KEEPALIVE)
+    stored = (settings or {}).get("keepalive")
+    if isinstance(stored, dict):
+        merged.update({k: v for k, v in stored.items() if k in DEFAULT_KEEPALIVE and v is not None})
+    return merged
 
 
 def only_harness(settings: dict | None) -> str | None:

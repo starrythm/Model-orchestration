@@ -28,6 +28,9 @@ How to work:
   of the chain.
 - Do not print secrets you come across, and do not send code or data anywhere
   outside this machine unless the brief says to.
+- A message that starts with `KEEPALIVE` is not feedback. It only keeps your
+  session's cache warm while the lead is busy. Reply with exactly `ok`: no
+  tools, no report, no other text. Your task and its brief are unchanged.
 
 Reply with a report in this shape, under about 1,500 tokens, without pasting
 whole files or the whole diff:

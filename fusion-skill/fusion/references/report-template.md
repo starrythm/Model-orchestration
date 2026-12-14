@@ -39,3 +39,4 @@ Rules for the sidekick:
 - `partial` and `blocked` are useful answers. Say exactly where you stopped
   and what you need.
 - If you think the plan is wrong, say so at the top, before the sections.
+- A `KEEPALIVE` message is answered with `ok`, never with a report.

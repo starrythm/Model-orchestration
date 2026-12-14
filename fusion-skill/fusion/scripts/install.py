@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (  # noqa: E402
+    DEFAULT_KEEPALIVE,
     DEFAULT_SETTINGS,
     HARNESSES,
     SETTINGS_FILE,
@@ -99,13 +100,22 @@ def render_settings(settings: dict) -> str:
         "- Use the entry for the harness you are running in. If it has no entry here, tell the user"
         " the sidekick model has not been chosen for this harness and work normally.",
         *sidekick_lines,
-        f"- Goal: **{settings['goal']}** (see `references/goals.md`).",
+        "- Delegation is the default: hand the hands-on work to the sidekick, and run the acceptance"
+        " commands yourself before you accept anything.",
         f"- Take a sub-goal back after **{settings['rebriefs_before_takeover']}** rounds of feedback;"
         f" stop and check with the user after **{settings['handoff_limit']}** handoffs.",
         f"- The sidekick writes in: **{settings['write_boundary']}**.",
         "- Sending code to another vendor's CLI: **"
         + ("allowed by the user" if settings["cross_vendor"] else "not allowed")
         + "**.",
+        (
+            f"- Keepalive: **on**. When the idle sidekick's context is at least"
+            f" **{settings['keepalive']['min_context_tokens']}** tokens, ping it every"
+            f" **{settings['keepalive']['interval_seconds']}** seconds, at most"
+            f" **{settings['keepalive']['max_pings']}** times per idle stretch (SKILL.md section 6)."
+            if settings["keepalive"]["enabled"]
+            else "- Keepalive: **off**. Do not ping an idle sidekick."
+        ),
         "",
     ]
     return "\n".join(lines)
@@ -147,7 +157,6 @@ def main() -> int:
     parser.add_argument("--sidekick-effort", help="reasoning effort for the sidekick, if the harness supports it")
     parser.add_argument("--trigger", choices=("manual", "auto"), default="manual",
                         help="manual: only when the user names the skill (default). auto: the model may load it itself")
-    parser.add_argument("--goal", choices=("cost", "quality", "speed"), default="cost")
     parser.add_argument("--write-boundary", choices=("workspace", "worktree"), default="workspace")
     parser.add_argument("--rebriefs", type=int, default=DEFAULT_SETTINGS["rebriefs_before_takeover"],
                         help="rounds of feedback on one sub-goal before the lead takes it back (default 2)")
@@ -155,6 +164,14 @@ def main() -> int:
                         help="handoffs after which the lead checks with the user (default 6)")
     parser.add_argument("--cross-vendor", action="store_true",
                         help="record that the user allows sending code to another vendor's CLI as the sidekick")
+    parser.add_argument("--no-keepalive", action="store_true",
+                        help="do not ping an idle sidekick to keep its prompt cache warm")
+    parser.add_argument("--keepalive-min-tokens", type=int, default=DEFAULT_KEEPALIVE["min_context_tokens"],
+                        help="sidekick context size, in tokens, from which keepalive applies (default 30000)")
+    parser.add_argument("--keepalive-interval", type=int, default=DEFAULT_KEEPALIVE["interval_seconds"],
+                        help="seconds between keepalive pings; keep it under the cache lifetime (default 240)")
+    parser.add_argument("--keepalive-max-pings", type=int, default=DEFAULT_KEEPALIVE["max_pings"],
+                        help="pings per idle stretch before letting the cache go (default 10)")
     parser.add_argument("--codex-native-agent", action="store_true",
                         help="codex only: also write .codex/agents/fusion-sidekick.toml (see adapters/codex.md first)")
     parser.add_argument("--shared-agents-dir", action="store_true",
@@ -169,6 +186,8 @@ def main() -> int:
         parser.error("--sidekick-provider is required for dsh (provider and model are given together)")
     if args.rebriefs < 0 or args.handoff_limit < 1:
         parser.error("--rebriefs must be 0 or more and --handoff-limit 1 or more")
+    if args.keepalive_min_tokens < 0 or args.keepalive_interval < 1 or args.keepalive_max_pings < 1:
+        parser.error("--keepalive-min-tokens must be 0 or more, --keepalive-interval and --keepalive-max-pings 1 or more")
 
     project = Path(args.project).resolve()
     if args.scope == "project" and not project.is_dir():
@@ -185,12 +204,17 @@ def main() -> int:
     settings = dict(DEFAULT_SETTINGS)
     settings["sidekicks"] = dict((existing or {}).get("sidekicks") or {})
     settings.update(
-        goal=args.goal,
         trigger=args.trigger,
         rebriefs_before_takeover=args.rebriefs,
         handoff_limit=args.handoff_limit,
         write_boundary=args.write_boundary,
         cross_vendor=bool(args.cross_vendor),
+        keepalive={
+            "enabled": not args.no_keepalive,
+            "min_context_tokens": args.keepalive_min_tokens,
+            "interval_seconds": args.keepalive_interval,
+            "max_pings": args.keepalive_max_pings,
+        },
     )
     backend = {"claude-code": "native", "codex": "native" if args.codex_native_agent else "exec", "dsh": "native"}[args.harness]
     entry = {"backend": backend, "model": args.sidekick_model, "effort": args.sidekick_effort}

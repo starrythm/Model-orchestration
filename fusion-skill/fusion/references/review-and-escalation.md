@@ -3,7 +3,8 @@
 ## Reviewing a handoff
 
 Review is where the lead earns its price. It is also where a lead most easily
-wastes it, by re-reading everything. Two or three commands are usually enough.
+wastes it, by re-reading everything. Two or three git commands and the
+acceptance commands are usually enough.
 
 1. **Read the report.** Note the status, the deviations and the "not verified"
    list. These tell you where to look.
@@ -12,9 +13,15 @@ wastes it, by re-reading everything. Two or three commands are usually enough.
    - `git diff --stat`
 3. **Read the diff where it matters:** the files tied to the constraints, the
    edge cases and anything the report flagged. Skim the rest.
-4. **Check the evidence.** The definition of done names commands. The report
-   must show they ran and what they printed. If the output is missing, or the
-   result decides whether you accept, run the cheapest decisive check yourself.
+4. **Run the acceptance commands yourself.** Every command in the brief's
+   definition of done, in the tree the sidekick changed (its worktree, when it
+   has one), reading the output. Do this on every implement or fix handoff
+   before accepting, whatever the report says: the report's output tail tells
+   you what to expect, it does not replace the run. If your result differs
+   from the report's, that difference goes into the feedback. If a command
+   runs for minutes and the sidekick's context is large, start it in the
+   background and keep the sidekick's cache warm meanwhile (`SKILL.md`
+   section 6).
 5. **Check the boundaries.** Nothing out of scope changed, no commits were
    made (`git log -1` is unchanged), no secrets or generated junk were added.
 
@@ -23,13 +30,16 @@ Things a cheaper model gets wrong more often, worth a specific look:
 - tests edited to pass instead of code fixed; assertions weakened or skipped;
 - a constraint met in the common path and broken in an edge case;
 - a narrow fix where the brief asked for the general one, or the reverse;
-- "done" claimed with a check listed under "not verified";
+- "done" claimed with a check listed under "not verified", or a command
+  reported as passing that fails when you run it;
 - unrelated tidying mixed into the change.
 
 ## Writing feedback
 
 - Tie each point to a place in the diff and say what must be true instead.
 - Send all points in one message to the same sidekick.
+- For a failing acceptance command, quote the command and the tail of the
+  output from your own run.
 - Restate nothing that has not changed. The sidekick still has the brief.
 - Do not fix small things yourself on the side. Mixed authorship makes the
   next review harder and spends lead tokens on sidekick work.
@@ -46,8 +56,9 @@ Per sub-goal:
 
 Skip the ladder and take over at once when:
 
-- the sidekick says it is blocked on a decision or out of its depth;
-- what remains is a judgment call rather than execution;
+- the sidekick says it is blocked or out of its depth (when it is blocked on
+  a decision, make the decision and re-brief instead: the work stays
+  delegated);
 - the next step is destructive, security-sensitive or needs the user's approval;
 - the sidekick's context is clearly confused (it argues with the brief,
   repeats itself, or reports changes that are not in the tree). In that case
@@ -67,5 +78,6 @@ the lead always reviews, sends work back rather than rewriting it, uses
 "simpler alternatives in order" on a second attempt, and takes control when the
 sidekick is out of its depth; a typical run has about three handoffs. The exact
 thresholds here (two re-briefs, six handoffs) are this skill's own starting
-values. They are not published figures. Tune them in `settings.md` once you
-have a few real runs to look at.
+values. They are not published figures. The same goes for the keepalive
+numbers (30,000 tokens, 240 seconds, ten pings). Tune them in `settings.md`
+once you have a few real runs to look at.
