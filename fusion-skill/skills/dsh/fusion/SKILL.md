@@ -102,6 +102,14 @@ commands; leave the implementation to the sidekick. When the area is
 unfamiliar, make the first brief explore-only: look, change nothing, report
 back.
 
+**One sidekick at a time.** At most one sidekick is running at any moment.
+Do not start a second sidekick in parallel, and do not send the next brief
+until the report for the current one is in, however large the task is or
+however cleanly it seems to split. Two sidekicks each read the code base and
+build up their own context, so splitting the work that way costs about twice
+as much for a small gain in speed. For a large task, hand it over in stages,
+one after another, to the same sidekick.
+
 **Wait.** Start or continue the sidekick the way section 6 says. While it
 works, do not edit the workspace: there is one writer at a time. If the harness
 delivers the report in a later turn, end your turn instead of polling.
