@@ -1,0 +1,11 @@
+{
+  "id": "dsh",
+  "name": "DeepSeek Harness",
+  "version": "0.3.0",
+  "keepalive": {
+    "enabled": false,
+    "min_context_tokens": 30000,
+    "interval_seconds": 240,
+    "max_pings": 10
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "id": "dsh",
+  "name": "DeepSeek Harness",
+  "compatibility": "The sidekick is a native DeepSeek Harness sub-agent on another model, which needs the Host's sub-agent model-selection setting turned on. This copy is written from the project's documentation and has not been run. The optional scripts need Python 3.9+.",
+  "keepalive": { "enabled": false, "min_context_tokens": 30000, "interval_seconds": 240, "max_pings": 10 },
+  "copy": []
+}

@@ -2,28 +2,50 @@
 
 模型编排的 skill 合集。目前有一个：`fusion`，让强模型和便宜模型搭档完成编码任务。
 
+## 如果你是正在读这个仓库的 agent
+
+`fusion` 每个 harness 各有一份，不能混用。使用或安装之前先做这件事：
+
+1. **判断你现在运行在哪个 harness 里。** Claude Code：有 `Agent` 和 `Skill` 工具，Bash 里 `echo $CLAUDECODE` 输出 `1`。Codex：项目指令来自 `AGENTS.md`，skill 用 `$名字` 调用，shell 受沙箱和审批策略约束。DeepSeek Harness：有 `subagent`、`send_message`、`wait_agent` 工具，用 `skill` 工具加载 skill。
+2. **判断不了就问用户，不要猜。**
+3. **只使用对应的那一份：** `fusion-skill/skills/claude-code/fusion`、`fusion-skill/skills/codex/fusion` 或 `fusion-skill/skills/dsh/fusion`。
+
+English: fusion ships one skill per harness. Work out which harness you are running in (Claude Code, Codex or DeepSeek Harness); if you cannot tell, ask the user; then use only the matching folder under `fusion-skill/skills/`.
+
 ## fusion 是什么
 
-`fusion` 是一个可以装到多个 agent harness 上的 skill，做法参考了 Cognition 公布的 Devin Fusion。
+做法参考了 Cognition 公布的 Devin Fusion。
 
 - **主导（lead）：** 你开会话时用的强模型。只负责定计划、写交接说明、审查结果、亲自跑验收命令。
 - **副手（sidekick）：** 一个更便宜的模型，有自己独立的上下文。负责读代码、写实现、跑测试。
 
 两边不共享对话，只交换三样东西：交接说明、汇报、反馈。省钱的思路是让贵的模型少动手，而不只是靠副手单价低。
 
-只要用了这个 skill，任务默认交给副手：小改动、排错、设计问题背后的事实调查都一样交接。主导保留的只有三样：做决定（消除歧义、在设计之间取舍）、审查并亲自跑验收命令、提交和推送。主导自己动手只有三种情况：起不了更便宜的副手、同一个子目标返工多轮后按规则收回、你在这次任务里明确要求它自己做。
+三条固定规则，三份 skill 都一样：
 
-> 状态：0.2.0。在 Claude Code 里用真实模型跑过一次交接，在 Codex 上用真实模型跑过一次交接和缓存保活；省多少钱还没有测过。详见下面的「验证程度」。
+1. **默认交接。** 只要用了这个 skill，任务就交给副手，小改动、排错、设计问题背后的事实调查都一样。主导保留的只有做决定、审查验收、提交推送。
+2. **主导验收必须自己跑验收命令。** 副手汇报里说「测试通过」不能代替。
+3. **副手空闲且上下文够长时，不让它的缓存白白失效。** 具体怎么做每个 harness 不同，见下表。
 
-## 支持的 harness
+> 状态：0.3.0。Claude Code 上用真实模型跑过一次交接；Codex 上用真实模型跑过交接、缓存保活和缓存失效时间的测量；DeepSeek Harness 的那一份完全没有运行过。省多少钱没有测过。每份 skill 里的 `references/verification.md` 写明了哪些查过文档、哪些实跑过、哪些没有。
 
-| Harness | 副手怎么起 | 能否续接同一个副手 | 验证程度 |
+## 三份 skill 的差别
+
+核心协议（分工、默认交接、交接循环、验收、收回阶梯、最终汇报）三份完全相同。下面这些按 harness 分别写：
+
+| | Claude Code | Codex | DeepSeek Harness |
 |---|---|---|---|
-| Claude Code | 原生子代理，在定义文件里固定模型 | 能 | 对照过官方文档和本机命令行参数；跑过一次真实交接，但用的是通用子代理，不是安装后的副手定义 |
-| Codex | 默认用 `codex exec` 单独起一个会话，由脚本传模型 | 能 | 对照过官方文档和本机命令行参数；用真实模型跑过一次只探索的交接和缓存保活，续接和实现类交接没有实跑 |
-| DeepSeek Harness（dsh） | 原生 `subagent` 工具，调用时指定提供方和模型 | 能（本地子代理） | 只依据官方文档和安装包里的说明写成，完全没有运行过，请当作草稿 |
+| 副手怎么起 | 原生子代理，定义文件里固定模型 | `dispatch.py` 用 `codex exec` 单独起会话 | 原生 `subagent` 工具，调用时指定提供方和模型 |
+| 续接同一个副手 | `SendMessage` | `dispatch.py continue`（`codex exec resume`） | `send_message` |
+| 缓存默认能留多久 | 子代理 5 分钟，订阅用户也一样 | GPT-5.6 及以后 30 分钟；更早的模型约 5 到 10 分钟 | DeepSeek 接口：几小时到几天，自动 |
+| 防止缓存失效的办法 | 副手定义里写 `experimental.cacheTtl: 1h`，再辅以主导发保活 | 后台进程定时保活 | 不需要 |
+| 保活默认值 | 开；间隔 3000 秒，最多 2 次 | 开；间隔 1500 秒，最多 3 次 | 关 |
+| 谁发保活 | 主导（只在它的回合进行中） | 后台进程（主导回合结束后仍在跑） | 不发 |
+| 这一份的验证程度 | 跑过一次真实交接，用的不是安装后的副手定义 | 真实跑过交接、保活和缓存测量 | 只依据官方文档写成，没有运行过 |
 
-另外有一条默认关闭的路：用另一家厂商的命令行工具当副手（见 `fusion-skill/fusion/adapters/cross-cli.md`）。这样做会把交接说明和副手读到的代码发给那家厂商，所以必须在安装时明确打开。
+保活只在两个条件同时满足时进行：副手的上下文达到阈值（默认 30000 token），并且副手空闲、之后还会用到。阈值、间隔、次数都可以在安装时改，也可以关掉。
+
+另有一条默认关闭的路：用另一家厂商的命令行工具当副手（各份 skill 里的 `references/cross-cli.md`）。这样做会把交接说明和副手读到的代码发给那家厂商，所以必须在安装时明确打开。
 
 ## 安装
 
@@ -31,111 +53,73 @@
 
 ```bash
 git clone https://github.com/starrythm/Model-orchestration.git
-cd Model-orchestration/fusion-skill/fusion
+cd Model-orchestration/fusion-skill
 
-# Claude Code：装 skill，并生成副手定义 .claude/agents/fusion-sidekick.md
-python3 scripts/install.py --harness claude-code --project <项目目录> --sidekick-model <副手模型>
+# 不写 --harness 时脚本自己判断；判断不了会停下来要求你指定，不会猜
+python3 install.py --project <项目目录> --sidekick-model <副手模型>
 
-# Codex：装到 .agents/skills/，副手通过 codex exec 单独起会话
-python3 scripts/install.py --harness codex --project <项目目录> --sidekick-model <副手模型>
-
-# DeepSeek Harness：装到 .dsh/skills/，还要在界面里手动打开一个权限（脚本会提示）
-python3 scripts/install.py --harness dsh --project <项目目录> --sidekick-provider <提供方> --sidekick-model <副手模型>
+# 或者明确指定
+python3 install.py --harness claude-code --project <项目目录> --sidekick-model <副手模型>
+python3 install.py --harness codex --project <项目目录> --sidekick-model <副手模型>
+python3 install.py --harness dsh --project <项目目录> --sidekick-provider <提供方> --sidekick-model <副手模型>
 ```
+
+脚本只安装对应的那一份：Claude Code 装到 `.claude/skills/fusion/` 并生成副手定义 `.claude/agents/fusion-sidekick.md`；Codex 装到 `.agents/skills/fusion/`；DeepSeek Harness 装到 `.dsh/skills/fusion/`。同一个项目里同时用 Codex 和 DeepSeek Harness 时两份都要装，DeepSeek Harness 会优先读 `.dsh/skills/` 里自己的那份。
 
 常用选项：
 
 | 选项 | 作用 | 默认 |
 |---|---|---|
+| `--harness` | 给哪个 harness 安装 | 自动判断，判断不了就报错 |
 | `--scope user` | 装到个人目录，而不是项目里 | 装到项目 |
 | `--trigger auto` | 允许模型自己决定加载这个 skill | 手动调用 |
 | `--write-boundary worktree` | 副手在独立的 git worktree 里改 | 直接改工作区 |
 | `--rebriefs <n>` | 同一个子目标返工几轮后主导自己接手 | 2 |
 | `--handoff-limit <n>` | 交接多少次还没收敛就停下来问你 | 6 |
 | `--cross-vendor` | 允许把代码发给另一家厂商的命令行工具当副手 | 不允许 |
-| `--no-keepalive` | 关闭副手缓存保活 | 开启 |
-| `--keepalive-min-tokens <n>` | 副手上下文达到多少 token 才保活 | 30000 |
-| `--keepalive-interval <秒>` | 两次保活之间的间隔，要小于缓存有效期 | 240 |
-| `--keepalive-max-pings <n>` | 一段空闲期内最多保活几次 | 10 |
+| `--sidekick-cache-ttl 5m` | 仅 Claude Code：副手缓存用 5 分钟而不是 1 小时 | `1h` |
+| `--no-keepalive` | 关闭保活 | 按 harness |
+| `--keepalive-min-tokens`、`--keepalive-interval`、`--keepalive-max-pings` | 保活的阈值、间隔、次数上限 | 按 harness 和副手模型 |
 | `--sidekick-effort <档位>` | 副手的推理强度 | 不设置 |
-| `--dry-run` | 只显示会写哪些文件，不实际写入 | |
+| `--dry-run` | 只显示会写哪些内容，不实际写入 | |
 | `--force` | 覆盖已有的安装 | |
 
-你的选择会写进安装后的 `settings.md`，之后可以直接改这个文件。
-
-装好后可以检查环境是否就绪。这个脚本不调用模型，也不会打印任何密钥：
+你的选择会写进安装后的 `settings.md`，之后可以直接改这个文件。装好后可以检查环境是否就绪（不调用模型，不打印密钥）：
 
 ```bash
-python3 scripts/preflight.py --harness claude-code --project <项目目录>
+python3 <安装位置>/scripts/preflight.py --project <项目目录>
 ```
 
 ## 使用
 
-在对应的 harness 里：
-
-- Claude Code 和 DeepSeek Harness：`/fusion <任务>`
+- Claude Code：`/fusion <任务>`
 - Codex：`$fusion <任务>`
+- DeepSeek Harness：让 agent 用 fusion skill 做某个任务（文档里只写了模型通过 `skill` 工具加载，没有写用户侧的斜杠命令）
 
-一次任务的大致流程：主导先把目标、约束和验收命令（跑一下就能看出是否完成的命令）讲清楚，写成交接说明交给副手；副手干完后按固定格式汇报；主导看汇报和 `git diff`，再亲自把验收命令跑一遍，然后验收、打回给同一个副手返工，或者把这一小块收回来自己做。副手汇报里说「测试通过」不能代替主导自己跑，每次验收都要跑，没有可以跳过的模式。副手不提交、不推送，提交由主导按你平时的规则来做。结束时主导会告诉你它自己跑了哪些验收命令、交接了几次、哪些部分收回来自己做了、副手实际跑在哪个模型上（或者没能确认）、发了几次保活。
+每份 skill 的第一步都是确认当前 harness 和这份 skill 对得上：对不上就停下来告诉你，判断不了就问你。
 
-### 缓存保活
-
-副手的提示缓存一般 5 分钟没有请求就失效，之后再给它发反馈，它的整个上下文要按未缓存的价格重新付一遍。所以同时满足下面两个条件时，会定期给副手发一条空操作消息 `KEEPALIVE`（副手只回 `ok`，不调用工具），让缓存的计时重新开始：
-
-- 副手的上下文达到阈值（默认 30000 token）。上下文短的时候冷启动很便宜，不值得保活。
-- 副手处于空闲状态，而且之后还会用到它：它已经汇报完，主导还没准备好发反馈，比如验收命令要跑好几分钟，或者在等你回复。副手正在干活时不发。
-
-默认每 240 秒发一次，一段空闲期内最多 10 次；每次保活本身是一次按缓存价读取整个上下文的请求，超过大约这个次数，保活花的钱就和它省下的那次冷启动差不多了。主导发出真正的反馈、任务结束、或达到次数上限时停止。
-
-保活怎么跑取决于副手是怎么起的：
-
-- 通过 `scripts/dispatch.py` 起的副手（Codex 的默认方式、跨厂商）：自动。每次交接后脚本检查上下文长度，够长就留下一个后台进程定时保活，主导的回合结束后它仍在运行，所以等你回复的时间也覆盖得到。任务结束时主导执行 `dispatch.py stop`。
-- 原生子代理（Claude Code、DeepSeek Harness）：由主导自己发，所以只在主导的回合进行中有效，比如后台跑验收命令的同时每隔一段时间发一次。主导的回合结束、等你回复期间没有东西能发，这段时间缓存会失效。
+一次任务的大致流程：主导先把目标、约束和验收命令讲清楚，写成交接说明交给副手；副手干完后按固定格式汇报；主导看汇报和 `git diff`，再亲自把验收命令跑一遍，然后验收、打回给同一个副手返工，或者把这一小块收回来自己做。副手不提交、不推送。结束时主导会告诉你它自己跑了哪些验收命令、交接了几次、哪些部分收回来自己做了、副手实际跑在哪个模型上（或者没能确认）、发了几次保活。
 
 ## 目录结构
 
 ```
 fusion-skill/
-├── 使用说明.md                 更详细的中文说明
-└── fusion/                     skill 本体（整个文件夹就是一个 skill）
-    ├── SKILL.md                主文件：分工、默认交接、交接循环、验收、何时收回、缓存保活
-    ├── references/             需要时才读的细则：交接说明模板、汇报模板、审查清单、副手的固定指令
-    ├── adapters/               每个 harness 一份适配说明，以及新增 harness 要回答的七个问题
-    ├── assets/                 副手定义模板、设置示例
-    ├── agents/openai.yaml      Codex 专用的元数据
-    ├── scripts/                install.py（安装）、preflight.py（环境检查）、dispatch.py（把副手作为独立命令行会话启动、续接、保活、记账）
-    └── evals/                  三个测试用例（安装时不会复制）
+├── 使用说明.md          更详细的中文说明
+├── install.py           判断 harness，安装对应的那一份
+├── build.py             从 src/ 生成 skills/；--check 检查两者是否一致
+├── skills/              三份成品，每份都是完整独立的 skill
+│   ├── claude-code/fusion/
+│   ├── codex/fusion/
+│   └── dsh/fusion/
+├── src/                 源文件，修改都在这里做
+│   ├── core/            三份共用：SKILL.md 模板、references/、scripts/
+│   └── harness/<名字>/  每个 harness 自己的部分：副手机制、保活、默认值、验证记录
+└── evals/               三个测试用例（按 Claude Code 的工具写的）
 ```
 
-skill 本身的文件用英文写，因为它要被不同厂商的模型读。协议写在 `SKILL.md` 和 `references/` 里，对所有 harness 都一样；和具体 harness 有关的内容都在 `adapters/` 里。
-
-## 验证程度
-
-验证过的：
-
-- 协议要点对照了 Cognition 发布的两篇关于 Fusion 的文章。
-- 三个 harness 的 skill 路径、子代理字段、命令行参数对照了各自的官方文档；Claude Code 2.1.346 和 Codex 0.177.3 的参数另外对照了本机 `--help` 的输出。
-- skill 的格式按 Agent Skills 规范检查过。
-- 安装脚本在临时项目里给三个 harness 各装过一遍。
-- 派发脚本的启动、续接、记账、保活（达到次数上限、被新的交接打断且不与交接重叠、手动停止、保活失败、测得上下文低于阈值后自动停止）和各条拒绝路径都跑过，用的是按文档格式输出的替身程序。
-- 在 Codex 上用真实模型（`codex-cli` 0.177.0-alpha.2，Windows）通过派发脚本跑过一次只探索的交接和保活：副手按格式汇报；后台保活进程在 240 秒后续接同一个会话，副手回了 `ok`，这次请求的输入 token 几乎全部计为缓存命中；测得上下文低于阈值后保活自动停止。
-- 在 Claude Code 里用真实模型跑过一次交接：副手实现一个小功能，19 个测试通过，一次交接就验收了。副手实际跑在哪个模型上没能确认。
-
-没有验证的：
-
-- Claude Code 上用安装好的 `fusion-sidekick` 定义起副手、续接同一个副手、`/fusion` 手动触发，都没有实跑。
-- Codex 上给同一个副手发反馈（`dispatch.py continue`）、实现类交接、以及从 Codex 主导会话内部启动保活后台进程（沙箱可能不允许后台进程在命令返回后继续运行），都没有实跑。它的原生子代理是否会沿用主模型而不是定义里的模型，也没有验证，所以默认走 `codex exec`。
-- 原生子代理（Claude Code、DeepSeek Harness）上由主导自己发保活的做法没有实跑。`claude -p` 作为派发脚本后端时的保活也没有实跑，本机的 Claude 命令行没有登录。
-- 「默认交接」和「主导必须自己跑验收命令」这两条是协议文字上的改动，还没有用真实任务检验模型是否照做；三个测试用例已经按新规则改写，但没有运行。
-- DeepSeek Harness 完全没有运行过。
-- 省多少钱没有测过。三个测试用例已经写好，但还没有做带 skill 和不带 skill 的对照运行。
-
-返工 2 轮、交接 6 次，以及保活的三个默认数字（30000 token、240 秒、10 次），都是这个 skill 自己定的起点，不是 Cognition 公布的数字。
-
-各 harness 更细的验证记录写在对应适配说明末尾的「Verification status」一节里。
+skill 本身的文件用英文写，因为它要被不同厂商的模型读。改动只在 `src/` 里做，然后运行 `python3 build.py` 重新生成 `skills/`。
 
 ## 更多说明
 
-- [使用说明](fusion-skill/使用说明.md)：需要你决定的事项、各 harness 的限制、建议的下一步。
-- [SKILL.md](fusion-skill/fusion/SKILL.md)：协议本身。
-- [adapters/](fusion-skill/fusion/adapters/)：各 harness 的适配说明。
+- [使用说明](fusion-skill/使用说明.md)：三条规则的细节、需要你决定的事项、调查和验证的结果、怎么维护。
+- 各份 skill 的协议：[Claude Code](fusion-skill/skills/claude-code/fusion/SKILL.md)、[Codex](fusion-skill/skills/codex/fusion/SKILL.md)、[DeepSeek Harness](fusion-skill/skills/dsh/fusion/SKILL.md)。

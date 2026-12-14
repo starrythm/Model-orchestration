@@ -1,0 +1,11 @@
+{
+  "id": "codex",
+  "name": "Codex",
+  "version": "0.3.0",
+  "keepalive": {
+    "enabled": true,
+    "min_context_tokens": 30000,
+    "interval_seconds": 1500,
+    "max_pings": 3
+  }
+}

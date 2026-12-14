@@ -1,0 +1,7 @@
+{
+  "id": "codex",
+  "name": "Codex",
+  "compatibility": "The sidekick is a separate `codex exec` session started by scripts/dispatch.py, which needs Python 3.9+ and a signed-in codex CLI that the lead's shell may run with network access.",
+  "keepalive": { "enabled": true, "min_context_tokens": 30000, "interval_seconds": 1500, "max_pings": 3 },
+  "copy": ["assets", "agents"]
+}

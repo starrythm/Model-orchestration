@@ -1,0 +1,7 @@
+{
+  "id": "claude-code",
+  "name": "Claude Code",
+  "compatibility": "The sidekick is a native Claude Code sub-agent; the 1-hour sidekick cache needs Claude Code 2.1.248 or later. The optional scripts need Python 3.9+.",
+  "keepalive": { "enabled": true, "min_context_tokens": 30000, "interval_seconds": 3000, "max_pings": 2 },
+  "copy": ["assets"]
+}

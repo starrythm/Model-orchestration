@@ -1,0 +1,11 @@
+{
+  "id": "claude-code",
+  "name": "Claude Code",
+  "version": "0.3.0",
+  "keepalive": {
+    "enabled": true,
+    "min_context_tokens": 30000,
+    "interval_seconds": 3000,
+    "max_pings": 2
+  }
+}
