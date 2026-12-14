@@ -23,8 +23,9 @@ CLI_HARNESS = {v: k for k, v in HARNESS_CLI.items()}
 HARNESS_KEEPALIVE = {
     # Sub-agents get Anthropic's 5-minute cache by default; the installed sidekick definition asks for 1 hour.
     "claude-code": {"enabled": True, "min_context_tokens": 30000, "interval_seconds": 3000, "max_pings": 2},
-    # OpenAI GPT-5.6 and later cache for 30 minutes by default.
-    "codex": {"enabled": True, "min_context_tokens": 30000, "interval_seconds": 1500, "max_pings": 3},
+    # OpenAI documents 30 minutes for GPT-5.6 and later, but a Codex thread measured here was
+    # still cached after 15 idle minutes and not after 30, so ping inside the measured 15.
+    "codex": {"enabled": True, "min_context_tokens": 30000, "interval_seconds": 840, "max_pings": 5},
     # DeepSeek's disk cache lasts hours to days by itself: nothing to keep alive.
     "dsh": {"enabled": False, "min_context_tokens": 30000, "interval_seconds": 240, "max_pings": 10},
 }

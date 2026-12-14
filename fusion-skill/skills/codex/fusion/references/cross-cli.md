@@ -60,8 +60,8 @@ The script:
   ping and a handoff from using the session at the same time. `--no-keepalive`
   skips it for one handoff; `keepalive --force` starts it regardless of size.
   The numbers follow the sidekick's backend, not the lead's harness, because
-  the cache belongs to the sidekick's provider: `codex` pings every 1,500
-  seconds at most 3 times; `claude` every 3,000 seconds at most twice when
+  the cache belongs to the sidekick's provider: `codex` pings every 840
+  seconds at most 5 times; `claude` every 3,000 seconds at most twice when
   the run's usage shows one-hour cache writes, otherwise every 240 seconds
   at most 10 times; `dsh` not at all. `settings.md` overrides them only when
   it was written for the same harness as the backend;

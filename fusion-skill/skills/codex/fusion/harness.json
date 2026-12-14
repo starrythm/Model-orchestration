@@ -5,7 +5,7 @@
   "keepalive": {
     "enabled": true,
     "min_context_tokens": 30000,
-    "interval_seconds": 1500,
-    "max_pings": 3
+    "interval_seconds": 840,
+    "max_pings": 5
   }
 }

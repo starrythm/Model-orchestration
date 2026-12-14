@@ -9,14 +9,16 @@ is nothing to switch on. How long a cached prefix lives depends on the model:
 Codex's documentation does not say which retention the CLI requests, or
 whether a ChatGPT sign-in is cached the same way as an API key. What was
 measured is in `references/verification.md`: with a GPT-5.6 model and a
-ChatGPT sign-in, a session left idle for seven minutes was still read mostly
-from the cache.
+ChatGPT sign-in, a session left idle for fifteen minutes was still read
+almost entirely from the cache, and one left idle for thirty minutes was not
+read from the cache at all. The default interval therefore stays inside the
+measured fifteen minutes instead of relying on the documented thirty.
 
 | | Sidekick on GPT-5.6 or later (default) | Sidekick on an earlier model |
 |---|---|---|
 | Context threshold | 30,000 tokens | 30,000 tokens |
-| Ping interval | 1,500 seconds (25 minutes) | 240 seconds |
-| Ping limit per idle stretch | 3 | 10 |
+| Ping interval | 840 seconds (14 minutes) | 240 seconds |
+| Ping limit per idle stretch | 5 | 10 |
 
 `install.py` picks the column from the sidekick model's name and records it in
 `settings.md`.
@@ -46,7 +48,7 @@ fails.
   printed `keepalive: on`, run `dispatch.py keepalive --foreground` in a
   background shell instead, or accept the cold start.
 - **Cost.** Each ping is a small paid request, and the process runs for at
-  most interval times limit (75 minutes by default).
+  most interval times limit (70 minutes by default).
 
 **Path A (native agent).** You send the pings yourself, while your turn is
 running: the message `KEEPALIVE` to the same agent thread, once per interval

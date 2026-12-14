@@ -140,7 +140,8 @@ def keepalive_for(args: argparse.Namespace, harness: str) -> tuple[dict, str]:
             why = ("The sidekick model is older than GPT-5.6, where OpenAI's cache typically lasts 5 to 10 "
                    "minutes of inactivity.")
         else:
-            why = "OpenAI's cache lasts 30 minutes by default on GPT-5.6 and later."
+            why = ("OpenAI documents a 30-minute cache for GPT-5.6 and later; a measured Codex thread was "
+                   "still cached after 15 idle minutes and not after 30, so the interval stays under 15.")
     else:
         provider = (args.sidekick_provider or "").lower()
         if args.keepalive_interval is not None:

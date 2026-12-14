@@ -38,9 +38,11 @@ older than a few months as a claim to re-check.
   consecutive turns on one thread reported growing totals.
 - Cache lifetime, measured by leaving a thread idle and then sending one ping:
   after 7 minutes idle, 21,248 of the ping's 28,888 input tokens were read
-  from the cache, so the cache outlived the five-to-ten-minute figure's lower
-  end. Idle times of 15 and 30 minutes were not measured when this was
-  written. One thread, one run: treat it as an observation, not a guarantee.
+  from the cache; after a further 15 minutes idle, 28,672 of 28,915; after a
+  further 30 minutes idle, 0 of 28,942. So the cache lasted 15 minutes and
+  was gone at 30, which is at or under the documented thirty-minute default.
+  Nothing between 15 and 30 minutes was measured. One thread, one run: treat
+  it as an observation, not a guarantee.
 - Against a stand-in program instead of the real CLI: `continue`, the ping
   limit, a handoff interrupting the loop without overlapping a ping, `stop`, a
   failing ping, and the refusal paths.
