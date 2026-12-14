@@ -104,11 +104,8 @@ back.
 
 **One sidekick at a time.** At most one sidekick is running at any moment.
 Do not start a second sidekick in parallel, and do not send the next brief
-until the report for the current one is in, however large the task is or
-however cleanly it seems to split. Each sidekick reads the code base for
-itself and builds up its own context, and all of that is paid for once per
-sidekick. For a large task, hand it over in stages, one after another, to the
-same sidekick.
+until the report for the current one is in. For a large task, hand it over in
+stages, one after another, to the same sidekick.
 
 **Wait.** Start or continue the sidekick the way section 6 says. While it
 works, do not edit the workspace: there is one writer at a time. If the harness
